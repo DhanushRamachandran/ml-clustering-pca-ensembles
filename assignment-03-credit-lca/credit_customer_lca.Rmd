@@ -1,0 +1,131 @@
+---
+title: "Credit Customer Segmentation with Latent Class Analysis"
+author: "Dhanush Ramachandran"
+output: html_document
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+library(dplyr)
+library(readr)
+library(tidyverse)
+library(janitor)
+library(ggplot2)
+library(caret)
+library(poLCA)
+
+rm(list = ls())
+graphics.off()
+```
+
+```{r load-data}
+# Load dataset
+data("GermanCredit")
+df <- GermanCredit %>% clean_names()
+rm(GermanCredit)
+```
+
+## Question 1: variable selection and initial model
+
+Variables are selected on three pillars of business relevance:
+
+- **Financial stability:** checking account status and savings indicate current wealth and liquidity.
+- **Life stage and lifestyle:** housing status (own/rent) and employment duration give a profile of stability versus mobility.
+- **Behavioral intent:** the purpose of the credit (for example business vs. domestic) helps segment customers into functional groups.
+
+```{r initial-lca}
+vars_for_segmentation <- df %>% 
+  dplyr::select(
+    # Wealth indicators
+    checking_account_status_none,
+    savings_account_bonds_lt_100,
+    # Stability indicators
+    employment_duration_gt_7,
+    housing_own,
+    # Behavioral intent
+    purpose_business,
+    purpose_education,
+    # Financial reliability
+    credit_history_critical
+  )
+
+# poLCA requirement: transform 0/1 to 1/2
+df_lca <- as.data.frame(lapply(vars_for_segmentation, function(x) as.numeric(as.factor(x))))
+
+# Define the LCA formula
+f <- as.formula(paste("cbind(", paste(names(df_lca), collapse = ","), ") ~ 1"))
+
+# Initial run: LCA for market segmentation (K = 3 as a starting point)
+# nrep = 10 is used to handle the local optima problem
+set.seed(123)
+lca_model_init <- poLCA(f, data = df_lca, nclass = 3, nrep = 10, maxiter = 5000)
+```
+
+## Question 2: choosing the number of classes
+
+```{r select-k}
+# Initialize storage for results
+results <- list()
+aic_values <- c()
+
+# Loop through 2 to 5 classes
+for (k in 2:5) {
+  cat("\n--- Running LCA for K =", k, "---\n")
+  # Run poLCA with multiple starts (nrep) and higher maxiter
+  fit <- poLCA(f, data = df_lca, nclass = k, nrep = 10, maxiter = 5000, verbose = FALSE)
+  # Store the fit and the AIC
+  results[[k]] <- fit
+  aic_values[k] <- fit$aic
+}
+
+# Compare AIC values (note: AIC values start at index 2 because we didn't run K = 1)
+names(aic_values) <- paste0("K=", 1:5)
+print(aic_values)
+
+# Find the K with the lowest AIC
+best_k <- which.min(aic_values)
+cat("\nThe mathematically optimal solution is K =", best_k)
+
+# Plot the best model
+plot(results[[best_k]])
+```
+
+## Question 3: holdout validation
+
+```{r holdout}
+# 1. Split the data (70/30 split)
+set.seed(123)
+index <- sample(1:nrow(df_lca), size = 0.7 * nrow(df_lca))
+train_data <- df_lca[index, ]
+test_data  <- df_lca[-index, ]
+
+# 2. Run LCA on the training set (using K = 4)
+set.seed(123)
+lca_train <- poLCA(f, data = train_data, nclass = 4, nrep = 10, maxiter = 5000, verbose = FALSE)
+
+# 3. Extract the "centers" (probabilities) from training
+probs_start_train <- lca_train$probs
+
+# 4. Run LCA on the test set using training centers as the starting point
+lca_test <- poLCA(f, data = test_data, nclass = 4, probs.start = probs_start_train, maxiter = 5000, verbose = FALSE)
+
+# 5. Compare relative class sizes
+print("Training Class Shares:")
+print(lca_train$P)
+print("Test Class Shares:")
+print(lca_test$P)
+```
+
+The test validation reveals moderate stability in the 4-class solution. While Class 3 remained relatively consistent across both samples (33.1% in training vs. 40.5% in test), significant shifts were observed in Class 4 (decreasing from 44.2% to 28.3%) and Class 1 (increasing from 10.1% to 24.3%).
+
+This suggests that while the four distinct personas exist in both datasets, the boundaries between certain classes (specifically 1 and 4) may be fluid, meaning some customers exhibit traits that could belong to either segment. However, because the model successfully converged using the `probs.start` from the training set, the underlying structure of the four segments is still considered a valid framework for segmentation.
+
+## Question 4: class profiles
+
+- **Class 1 (44.5%): "The Established Homeowners."** Defined by high home ownership and job stability (7+ years).
+- **Class 2 (13.8%): "The Risky Entrepreneurs."** Identified by a massive spike in critical credit history paired with business intent. They are high-risk but productive borrowers.
+- **Class 3 (28.6%): "The Unbanked Students."** Distinguished by a lack of checking accounts and a focus on education loans. They represent a younger, asset-light demographic.
+- **Class 4 (13.2%): "The Vulnerable Borrowers."** A niche group with low savings and critical credit history. They lack the housing collateral of Class 1, making them the most financially fragile.
+
+## Question 5: how hard was it to name the classes?
+
+Naming the classes was moderately difficult because the model produced overlapping traits and instability. I am also not very familiar with this industry, which made the plot harder to interpret. The data is complex, with a lot of variation within classes, and naming the groups means making assumptions about people that the data does not tell us. It was easier for classes with clear spikes.
