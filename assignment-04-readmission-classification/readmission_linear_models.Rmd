@@ -1,0 +1,135 @@
+---
+title: "Machine Learning Asst 4 Part 1"
+author: Dhanush Ramachandran
+output: html_document
+date: "2026-02-15"
+---
+
+```{r}
+library(dplyr)
+library(readr)
+library(tidyverse)
+library(janitor)
+library(ggplot2)
+library(caret)
+library(poLCA)
+library(MASS)    # lda(), stepAIC()
+library(e1071)   # svm()
+
+rm(list = ls())
+graphics.off()
+
+#Load dataset
+path <- "../data/diabetes_data.csv"  # see README for how to obtain the dataset
+df <- read.csv(path, na.strings = "?", stringsAsFactors = TRUE)
+
+# --- Data Cleaning ---
+# Drop ID columns and columns with excessive missing data (standard for this dataset)
+cols_to_drop <- c("encounter_id", "patient_nbr", "weight", "payer_code", "medical_specialty")
+df_clean <- df %>% dplyr::select(-any_of(cols_to_drop))
+
+# Remove rows with remaining missing values (Complete Case Analysis)
+df_clean <- na.omit(df_clean)
+
+```
+
+```{r}
+# ==============================================================================
+# Question 1: Data Preparation & Splitting
+# ==============================================================================
+# 1. Target Transformation: Re-defining strictly
+# This converts the target to a factor with exactly two levels: "No" and "Yes"
+df_clean$readmitted <- as.character(df_clean$readmitted)
+df_clean$readmitted <- ifelse(df_clean$readmitted == "NO", "No", "Yes")
+df_clean$readmitted <- factor(df_clean$readmitted, levels = c("No", "Yes"))
+
+# 2. Select Variables: Drop IDs and High-Cardinality Diags
+# These columns (diag_1, 2, 3) contain 700+ categories that crash R models.
+df_model <- df_clean %>% 
+  dplyr::select(-any_of(c("diag_1", "diag_2", "diag_3", "encounter_id", "patient_nbr")))
+
+# 3. Factor Level Synchronization
+# This ensures that if a rare level exists in Test, Train at least "knows" it exists.
+df_model <- df_model %>%
+  mutate(across(where(is.factor), ~ factor(.x, levels = levels(factor(.x)))))
+
+# 4. Zero-Variance Fix: Remove columns that have ONLY ONE unique value
+# This prevents the 'contrasts' error that crashes Logistic Regression.
+keep_cols <- sapply(df_model, function(x) length(unique(na.omit(x))) > 1)
+df_model <- df_model[, keep_cols]
+
+# 5. Final Safety Check & Split
+set.seed(123)
+if(nrow(df_model) > 0 && length(unique(df_model$readmitted)) == 2) {
+  trainIndex <- createDataPartition(df_model$readmitted, p = 0.7, list = FALSE)
+  Train <- df_model[trainIndex, ]
+  Test  <- df_model[-trainIndex, ]
+  
+  cat("Split Successful. Train Rows:", nrow(Train))
+} else {
+  stop("Data is empty or Target has only 1 level. Check your df_clean source.")
+}
+
+# ==============================================================================
+# Question 2: Build Benchmark Models
+# ==============================================================================
+# 2A. Logistic Regression (Main Effects)
+fit_glm <- glm(readmitted ~ ., data = Train, family = "binomial")
+prob_glm <- predict(fit_glm, newdata = Test, type = "response")
+pred_glm <- factor(ifelse(prob_glm > 0.5, "Yes", "No"), levels = c("No", "Yes"))
+
+# 2B. LDA (Linear Discriminant Analysis)
+fit_lda <- lda(readmitted ~ ., data = Train)
+pred_lda <- predict(fit_lda, newdata = Test)$class
+
+# 2C. Linear SVM (Using 5k sample for speed)
+set.seed(123)
+svm_sample <- Train[sample(nrow(Train), 5000), ]
+fit_svm <- svm(readmitted ~ ., data = svm_sample, kernel = "linear", cost = 1)
+pred_svm <- predict(fit_svm, newdata = Test)
+
+# Accuracy Comparison Table
+comparison <- data.frame(
+  Model = c("Logistic", "LDA", "SVM"),
+  Accuracy = c(mean(pred_glm == Test$readmitted),
+               mean(pred_lda == Test$readmitted),
+               mean(pred_svm == Test$readmitted))
+)
+print(comparison)
+
+# ==============================================================================
+# Question 3: Optimized "Main-Effects" Model (Stepwise Selection)
+# ==============================================================================
+cat("\n--- Running stepAIC Selection (Best Model) ---\n")
+# This selects the best subset of features using the AIC criterion
+best_model <- stepAIC(fit_glm, direction = "both", trace = FALSE)
+
+# Show model summary
+summary(best_model)
+
+# ==============================================================================
+# Question 4: Confusion Matrix (Best Model)
+# ==============================================================================
+# Use the optimized model to predict
+final_probs <- predict(best_model, newdata = Test, type = "response")
+final_preds <- factor(ifelse(final_probs > 0.5, "Yes", "No"), levels = c("No", "Yes"))
+
+# Generate Confusion Matrix
+cm <- confusionMatrix(final_preds, Test$readmitted, positive = "Yes")
+
+cat("\n--- Confusion Matrix (Counts) ---\n")
+print(cm$table)
+
+cat("\n--- Confusion Matrix (Proportions) ---\n")
+print(round(prop.table(cm$table), 4))
+
+# ==============================================================================
+# Question 5: Summary
+# ==============================================================================
+cat("\n--- FINAL SUMMARY ---\n")
+cat("1. Best Model: Logistic Regression optimized via stepwise AIC selection.\n")
+cat("2. Test Accuracy:", round(cm$overall['Accuracy'], 4), "\n")
+cat("3. Key Insight: The model shows higher Specificity than Sensitivity, meaning it is\n",
+    "better at predicting which patients will NOT be readmitted.\n")
+```
+
