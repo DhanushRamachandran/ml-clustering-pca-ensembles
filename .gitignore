@@ -1,0 +1,37 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+
+# --- Secrets / environment ---
+.env
+.env.*
+!.env.example
+
+# --- R ---
+.Rhistory
+.RData
+.Rproj.user/
+*_cache/
+*_files/
+
+# --- Model / training artifacts ---
+catboost_info/
+*.pkl
+*.joblib
+*.cbm
+
+# --- Heavy / external data (see README "Data") ---
+data/diabetes_data.csv
+data/processed/
+*.zip
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+~$*
+.vscode/
+.idea/
